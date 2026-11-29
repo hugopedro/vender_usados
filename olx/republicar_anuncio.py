@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 Script unificado para excluir e republicar automaticamente anúncios na OLX.
-Suporta seleção de itens (Celular, Ventilador ou Fone) e verificação de cotas mensais.
+Suporta seleção de itens (Celular, Fone, Suportes Lombares e Pata de Pelúcia) e verificação de cotas mensais.
 Utiliza a sessão ativa e cookies do Firefox Nightly (sem necessidade de Playwright ou Selenium).
 """
 
@@ -81,14 +81,6 @@ ITENS_CONFIG = {
         "category_id": 3060,
         "limite_mensal": 5,
     },
-    "ventilador": {
-        "nome": "Ventilador Mondial Torre Semi Novo",
-        "categoria_nome": "Eletrodomésticos",
-        "pasta": "ventilador",
-        "keywords": ["ventilador", "mondial", "torre"],
-        "category_id": 20020,
-        "limite_mensal": 20,
-    },
     "fone": {
         "nome": "Headset Headphone Fone JBL Quantum 400",
         "categoria_nome": "Áudio, fones e caixas de som",
@@ -144,6 +136,14 @@ ITENS_CONFIG = {
                 "extra_attrs": {"condition": "2", "cosmetic_type": "6"}
             }
         ]
+    },
+    "pata_pelucia": {
+        "nome": "Patinha de Pelúcia Gordinha e Fofa - Modelo Diferenciado",
+        "categoria_nome": "Brinquedos e jogos",
+        "pasta": "pata_pelucia",
+        "keywords": ["patinha", "pata", "pelúcia", "pelucia"],
+        "category_id": 9060,
+        "limite_mensal": 20,
     }
 }
 
@@ -214,7 +214,7 @@ def resolve_olx_category(base_dir, item_key, current_category_id=None, advance_s
 def find_olx_base_dir():
     """Identifica o diretório raiz do experimento OLX."""
     curr = os.path.abspath(os.getcwd())
-    pastas_itens = ("celular", "ventilador", "fone", "cercadinho", "lombar_mckenzie", "lombar_xt_racer")
+    pastas_itens = tuple(ITENS_CONFIG.keys())
     # Se está dentro de uma subpasta de item, o root é o pai
     if os.path.basename(curr) in pastas_itens:
         return os.path.dirname(curr)
@@ -635,14 +635,14 @@ def choose_item(item_arg):
         key = item_arg.strip().lower()
         if key in ("1", "cel", "celular", "smartphone", "s23"):
             return "celular"
-        if key in ("2", "vent", "ventilador", "torre", "mondial"):
-            return "ventilador"
-        if key in ("3", "fone", "headset", "headphone", "jbl", "quantum"):
+        if key in ("2", "fone", "headset", "headphone", "jbl", "quantum"):
             return "fone"
-        if key in ("4", "mckenzie", "lombar_mckenzie", "slimline", "suporte_mckenzie"):
+        if key in ("3", "mckenzie", "lombar_mckenzie", "slimline", "suporte_mckenzie"):
             return "lombar_mckenzie"
-        if key in ("5", "xt", "xt_racer", "lombar_xt_racer", "suporte_xt", "suporte_xt_racer"):
+        if key in ("4", "xt", "xt_racer", "lombar_xt_racer", "suporte_xt", "suporte_xt_racer"):
             return "lombar_xt_racer"
+        if key in ("5", "pata", "patinha", "pelucia", "pelúcia", "pata_pelucia", "pata_de_pelucia"):
+            return "pata_pelucia"
         if key in ("6", "cercadinho", "cercado", "galzerano"):
             return "cercadinho"
         if key in ("7", "cota", "cotas", "verificar", "saldo", "limite", "limites", "info"):
@@ -654,23 +654,23 @@ def choose_item(item_arg):
     default_choice = "1"
     if cwd_name == "celular":
         default_choice = "1"
-    elif cwd_name == "ventilador":
-        default_choice = "2"
     elif cwd_name == "fone":
-        default_choice = "3"
+        default_choice = "2"
     elif cwd_name in ("lombar_mckenzie", "mckenzie"):
-        default_choice = "4"
+        default_choice = "3"
     elif cwd_name in ("lombar_xt_racer", "xt_racer"):
+        default_choice = "4"
+    elif cwd_name in ("pata_pelucia", "pata", "pelucia"):
         default_choice = "5"
     elif cwd_name == "cercadinho":
         default_choice = "6"
 
     print("\n[?] Qual ação você deseja realizar?")
     print("  1) Republicar Celular (Samsung Galaxy S23)")
-    print("  2) Republicar Ventilador (Mondial Torre Semi Novo)")
-    print("  3) Republicar Fone (Headset JBL Quantum 400)")
-    print("  4) Republicar Suporte Lombar McKenzie Original SlimLine Roll")
-    print("  5) Republicar Suporte Lombar XT Racer Original Cinza")
+    print("  2) Republicar Fone (Headset JBL Quantum 400)")
+    print("  3) Republicar Suporte Lombar McKenzie Original SlimLine Roll")
+    print("  4) Republicar Suporte Lombar XT Racer Original Cinza")
+    print("  5) Republicar Pata de Pelúcia (Patinha Gordinha e Fofa)")
     print("  6) Republicar Cercadinho (Cercadinho Galzerano - Vendido)")
     print("  7) Verificar cotas de anúncios gratuitos")
 
@@ -680,14 +680,14 @@ def choose_item(item_arg):
 
     if choice in ("1", "celular"):
         return "celular"
-    elif choice in ("2", "ventilador"):
-        return "ventilador"
-    elif choice in ("3", "fone"):
+    elif choice in ("2", "fone"):
         return "fone"
-    elif choice in ("4", "mckenzie", "lombar_mckenzie"):
+    elif choice in ("3", "mckenzie", "lombar_mckenzie"):
         return "lombar_mckenzie"
-    elif choice in ("5", "xt_racer", "lombar_xt_racer", "xt"):
+    elif choice in ("4", "xt_racer", "lombar_xt_racer", "xt"):
         return "lombar_xt_racer"
+    elif choice in ("5", "pata", "patinha", "pelucia", "pelúcia", "pata_pelucia", "pata_de_pelucia"):
+        return "pata_pelucia"
     elif choice in ("6", "cercadinho", "cercado", "galzerano"):
         return "cercadinho"
     elif choice in ("7", "cotas", "cota", "c"):
@@ -699,8 +699,8 @@ def choose_item(item_arg):
 
 def main():
     parser = argparse.ArgumentParser(description="Excluir e republicar anúncio na OLX ou verificar cotas mensais")
-    parser.add_argument("item", nargs="?", default=None, help="Item para republicar ('celular', 'ventilador', 'fone', 'cercadinho') ou 'cotas'")
-    parser.add_argument("--item", "-i", dest="item_opt", default=None, help="Item para republicar: 'celular', 'ventilador', 'fone', 'cercadinho'")
+    parser.add_argument("item", nargs="?", default=None, help="Item para republicar ('celular', 'fone', 'lombar_mckenzie', 'lombar_xt_racer', 'pata_pelucia', 'cercadinho') ou 'cotas'")
+    parser.add_argument("--item", "-i", dest="item_opt", default=None, help="Item para republicar: 'celular', 'fone', 'lombar_mckenzie', 'lombar_xt_racer', 'pata_pelucia', 'cercadinho'")
     parser.add_argument("--cotas", "-c", action="store_true", help="Exibir saldo de cotas de anúncios gratuitos e sair")
     parser.add_argument("--yes", "-y", action="store_true", help="Executar sem pedir confirmação")
     parser.add_argument("--dry-run", action="store_true", help="Apenas inspecionar sem excluir ou criar nada")

@@ -1,31 +1,33 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Script de republicação em lote para o Facebook Marketplace.
+Script resiliente de republicação em lote para o Facebook Marketplace.
 Executa sequencialmente a exclusão e nova publicação dos itens ativos:
   1) Celular (Samsung Galaxy S23)
-  2) Ventilador (Mondial Torre Semi Novo)
-  3) Fone (Headset JBL Quantum 400)
-  4) Suporte Lombar McKenzie Original
-  5) Suporte Lombar XT Racer Original Cinza
-(Cercadinho vendido e removido do lote)
+  2) Fone (Headset JBL Quantum 400)
+  3) Suporte Lombar McKenzie Original
+  4) Suporte Lombar XT Racer Original Cinza
+  5) Pata de Pelúcia (Patinha Gordinha e Fofa)
 
-Totalmente autônomo (não solicita confirmações interativas s/N).
-Mantém intervalo de segurança (cooldown anti-spam) entre os anúncios.
+Recursos de robustez:
+  - Perfil persistente (.fb_profile) com proteção anti-oclusão no Windows
+  - Isolamento total por aba limpa em cada item e tentativa
+  - Retentativa inteligente (até 3x por padrão) apenas da etapa pendente
+  - Parada imediata do lote ao detectar checkpoint, sessão expirada ou rate-limit
+  - Logs e screenshots automáticos em logs/ para qualquer falha
 """
 
+import argparse
+import json
 import os
 import sys
 import time
-import argparse
 import warnings
 
-# Garante que sys.path inclua o diretório atual e o diretório base
 current_dir = os.path.dirname(os.path.abspath(__file__))
 if current_dir not in sys.path:
     sys.path.insert(0, current_dir)
 
-# Configura codificação do console para UTF-8 no Windows
 if hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -39,74 +41,67 @@ from playwright.sync_api import sync_playwright
 
 from republicar_marketplace import (
     ITENS_CONFIG,
-    find_marketplace_base_dir,
-    find_firefox_profile,
-    extract_facebook_cookies,
-    load_item_data,
-    find_old_ad,
-    delete_old_ad,
-    publish_new_ad,
-    human_delay,
-    check_facebook_session,
+    AccountBlockError,
+    BrowserClosedError,
     abrir_firefox_login,
+    capture_failure_artifacts,
     create_stealth_browser_context,
+    find_marketplace_base_dir,
+    get_logs_dir,
+    get_persistent_profile_dir,
+    goto_with_retry,
+    human_delay,
+    load_firefox_nightly_cookies,
+    open_clean_page,
+    republish_item_resilient,
+    verify_account_health,
 )
 
-# Ordem padrão de execução em lote
-ITENS_PADRAO = ["celular", "ventilador", "fone", "lombar_mckenzie", "lombar_xt_racer"]
+ITENS_PADRAO = ["celular", "fone", "lombar_mckenzie", "lombar_xt_racer", "pata_pelucia"]
 
 
-def processar_item(page, base_dir, item_key, dry_run=False, fast=False):
-    """Executa a rotina de exclusão e republicação para um item individual."""
-    t_start = time.time()
-    cfg = ITENS_CONFIG[item_key]
-    item_data = load_item_data(base_dir, item_key, advance_state=not dry_run)
+def processar_item(context_or_page, base_dir, item_key, dry_run=False, fast=False, max_retries=3):
+    """Executa a rotina resiliente de exclusão e republicação para um item individual."""
+    ctx = getattr(context_or_page, "context", context_or_page)
+    return republish_item_resilient(
+        ctx,
+        base_dir,
+        item_key,
+        dry_run=dry_run,
+        fast=fast,
+        max_retries=max_retries,
+    )
 
-    if item_data.get("is_rotativa"):
-        print(f"  🔄 Categoria nesta republicação: '{item_data['category']}' (Ciclo: {' ➔ '.join(item_data['todas_opcoes'])})")
 
-    # 1. Localizar anúncio antigo em 'Seus classificados'
-    found, more_btn, target_title = find_old_ad(page, item_key, item_data)
-
-    if dry_run:
-        print(f"\n  [DRY-RUN] Verificação concluída para '{item_key}'. Nenhuma alteração feita.")
-        elapsed = round(time.time() - t_start, 1)
-        rot_det = f" | Categoria: {item_data['category']}" if item_data.get("is_rotativa") else ""
-        return {
-            "item": item_key,
-            "nome": item_data["title"],
-            "status": "DRY-RUN",
-            "detalhes": f"Anúncio anterior: {target_title or 'Nenhum ativo'}{rot_det}",
-            "elapsed": elapsed,
-        }
-
-    # 2. Excluir anúncio antigo (se existir)
-    if found and more_btn:
-        delete_old_ad(page, more_btn, target_title, item_data, fast=fast)
-    else:
-        print("\n[3/5] Anúncio antigo não encontrado ou já excluído. Pulando exclusão.")
-
-    # 3. Publicar novo anúncio
-    publish_new_ad(page, item_data, fast=fast)
-
-    elapsed = round(time.time() - t_start, 1)
-    return {
-        "item": item_key,
-        "nome": item_data["title"],
-        "status": "SUCESSO",
-        "detalhes": f"Excluído e republicado em '{item_data['category']}'",
-        "elapsed": elapsed,
-    }
+def _save_batch_report(base_dir, resultados, total_elapsed, aborted_by_block=False):
+    """Salva resumo JSON da última execução em lote em logs/ultimo_relatorio.json."""
+    logs_dir = get_logs_dir(base_dir)
+    report_path = os.path.join(logs_dir, "ultimo_relatorio.json")
+    try:
+        with open(report_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "executado_em": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "tempo_total_s": total_elapsed,
+                    "interrompido_por_protecao_conta": aborted_by_block,
+                    "resultados": resultados,
+                },
+                f,
+                indent=2,
+                ensure_ascii=False,
+            )
+    except Exception:
+        pass
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Republicar automaticamente TODOS os itens no Facebook Marketplace em sequência (sem confirmação s/N)."
+        description="Republicar automaticamente todos os itens ativos no Facebook Marketplace com recuperação de falhas."
     )
     parser.add_argument(
         "--login",
         action="store_true",
-        help="Abrir o Firefox Nightly na página de login do Facebook para autenticação.",
+        help="Abrir o navegador no perfil persistente para autenticar manualmente no Facebook.",
     )
     parser.add_argument(
         "--dry-run",
@@ -116,7 +111,12 @@ def main():
     parser.add_argument(
         "--headed",
         action="store_true",
-        help="Executar com a janela do navegador visível.",
+        help="Executar com a janela do navegador visível (padrão).",
+    )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Executar em segundo plano sem janela visível (mais sujeito a bloqueios da Meta).",
     )
     parser.add_argument(
         "--fast",
@@ -124,22 +124,28 @@ def main():
         help="Desativar pausas humanizadas (modo rápido).",
     )
     parser.add_argument(
+        "--max-retries",
+        type=int,
+        default=3,
+        help="Número máximo de tentativas por item em aba limpa (padrão: 3).",
+    )
+    parser.add_argument(
         "--delay-min",
         type=float,
-        default=25.0,
-        help="Tempo mínimo de espera (segundos) entre anúncios (padrão: 25.0s para evitar rate-limit e checkpoints da Meta).",
+        default=10.0,
+        help="Tempo mínimo de espera (segundos) entre anúncios (padrão: 10.0s).",
     )
     parser.add_argument(
         "--delay-max",
         type=float,
-        default=45.0,
-        help="Tempo máximo de espera (segundos) entre anúncios (padrão: 45.0s).",
+        default=15.0,
+        help="Tempo máximo de espera (segundos) entre anúncios (padrão: 15.0s).",
     )
     parser.add_argument(
         "--browser",
         choices=["firefox", "chromium"],
         default="firefox",
-        help="Motor do navegador para Playwright (padrão: firefox, consistente com a origem dos cookies no Nightly).",
+        help="Motor do navegador para Playwright (padrão: firefox).",
     )
     parser.add_argument(
         "--itens",
@@ -150,10 +156,9 @@ def main():
     args = parser.parse_args()
 
     if args.login:
-        abrir_firefox_login()
+        abrir_firefox_login(browser_choice=args.browser)
         return
 
-    # Validação dos itens informados
     itens_validos = []
     for it in args.itens:
         it_clean = it.strip().lower()
@@ -166,114 +171,190 @@ def main():
         print("[ERRO]: Nenhum item válido selecionado para republicação.", file=sys.stderr)
         sys.exit(1)
 
+    if args.delay_max < args.delay_min:
+        args.delay_max = args.delay_min
+
     base_dir = find_marketplace_base_dir()
+    profile_dir = get_persistent_profile_dir(base_dir)
+    headless_mode = args.headless and not args.headed
 
     print("=" * 72)
     print("      REPUBLICADOR TOTAL AUTOMÁTICO - FACEBOOK MARKETPLACE")
     print("=" * 72)
-    print(f"Modo: {'DRY-RUN (Simulação)' if args.dry_run else 'EXECUÇÃO REAL (Sem confirmações)'}")
-    print(f"Itens na fila ({len(itens_validos)}): {', '.join([i.upper() for i in itens_validos])}")
+    print(f"Modo: {'DRY-RUN (Simulação)' if args.dry_run else 'EXECUÇÃO REAL (Resiliente)'}")
+    print(f"Itens na fila ({len(itens_validos)}): {', '.join(i.upper() for i in itens_validos)}")
+    print(f"Tentativas por item: até {max(1, args.max_retries)}x (retomada inteligente)")
     print(f"Cooldown entre itens: {args.delay_min}s a {args.delay_max}s")
-    print(f"Navegador: {'Visível (Headed)' if args.headed else 'Segundo plano (Headless)'}")
+    print(f"Navegador: {'Segundo plano (Headless)' if headless_mode else 'Visível (anti-oclusão ativo)'}")
+    print(f"Perfil persistente: {profile_dir}")
     print("=" * 72)
 
-    # 1. Carregar perfil e cookies do Firefox Nightly
-    print("\n[Início] Localizando sessão ativa do Firefox Nightly...")
-    profile = find_firefox_profile()
-    print(f"  Perfil: {os.path.basename(profile)}")
-
-    cookies = extract_facebook_cookies(profile)
-    print(f"  Cookies do Facebook carregados: {len(cookies)} cookies")
-
-    headless_mode = not args.headed
     resultados = []
+    aborted_by_block = False
     t_global_start = time.time()
 
+    print("\n[Sessão] Sincronizando cookies do Facebook a partir do Firefox Nightly...")
+    _, nightly_cookies = load_firefox_nightly_cookies()
+
     with sync_playwright() as p:
-        browser_choice = getattr(args, "browser", "firefox")
-        browser, context = create_stealth_browser_context(
-            p, cookies, browser_choice=browser_choice, headless=headless_mode
+        _, context = create_stealth_browser_context(
+            p,
+            cookies=nightly_cookies or None,
+            browser_choice=args.browser,
+            headless=headless_mode,
+            user_data_dir=profile_dir,
         )
-        page = context.new_page()
 
-        # Aceita eventuais caixas de diálogo inesperadas para não travar o fluxo
-        page.on("dialog", lambda dialog: dialog.accept())
-
-        # Validação antecipada da sessão no Facebook
-        print("\n[Verificação] Checando status da sessão no Facebook...")
-        page.goto("https://www.facebook.com/marketplace/you/selling", wait_until="domcontentloaded", timeout=45000)
-        page.wait_for_timeout(3500)
-        if not check_facebook_session(page):
-            print("\n" + "!" * 72, file=sys.stderr)
-            print("  ❌ [ERRO CRÍTICO]: Sessão do Facebook no Firefox Nightly DESCONECTADA!", file=sys.stderr)
-            print("  A Meta solicitou confirmação de senha ou encerrou a sessão ativa.", file=sys.stderr)
-            print("\n  👉 Como resolver:", file=sys.stderr)
-            print("     1. Abra o Firefox Nightly (ou rode: python republicar_tudo.py --login)", file=sys.stderr)
-            print("     2. Acesse https://www.facebook.com/ e digite sua senha.", file=sys.stderr)
-            print("     3. Execute o script novamente.", file=sys.stderr)
-            print("!" * 72 + "\n", file=sys.stderr)
-            browser.close()
-            sys.exit(1)
-        print("  ✓ Sessão ativa e autenticada com sucesso no Facebook!")
-
-        total = len(itens_validos)
-        for idx, item_key in enumerate(itens_validos, start=1):
-            cfg = ITENS_CONFIG[item_key]
-            print("\n" + "#" * 72)
-            print(f"  [{idx}/{total}] PROCESSANDO: {cfg['nome'].upper()}")
-            print("#" * 72)
-
+        try:
+            # Validação antecipada da sessão e integridade da conta
+            print("\n[Verificação] Checando status da sessão e saúde da conta no Facebook...")
+            check_page = open_clean_page(context)
             try:
-                res = processar_item(page, base_dir, item_key, dry_run=args.dry_run, fast=args.fast)
-                resultados.append(res)
-            except Exception as e:
-                print(f"\n  [!] ERRO ao processar '{item_key}': {e}")
-                resultados.append({
-                    "item": item_key,
-                    "nome": cfg["nome"],
-                    "status": "FALHA",
-                    "detalhes": str(e),
-                    "elapsed": 0.0,
-                })
-
-            # Intervalo de segurança anti-spam entre anúncios (exceto após o último item)
-            if idx < total and not args.dry_run:
-                human_delay(
-                    args.delay_min,
-                    args.delay_max,
-                    f"Aguardando intervalo anti-spam antes do item {idx + 1}/{total}",
-                    fast=args.fast,
+                goto_with_retry(check_page, "https://www.facebook.com/marketplace/you/selling", wait_ms=3500)
+                verify_account_health(check_page, "Verificação inicial")
+            except AccountBlockError as init_block:
+                diag = capture_failure_artifacts(
+                    check_page, "sessao_inicial", "verificacao_inicial", 1, init_block, base_dir=base_dir
                 )
+                print("\n" + "!" * 72, file=sys.stderr)
+                print("  ❌ [PROTEÇÃO DE CONTA]: Sessão desconectada ou verificação exigida!", file=sys.stderr)
+                print(f"  Detalhe: {init_block}", file=sys.stderr)
+                print(f"  📸 Diagnóstico salvo em: {os.path.relpath(diag, base_dir)}", file=sys.stderr)
+                print("\n  👉 Como resolver:", file=sys.stderr)
+                print("     1. Verifique se você está logado no Facebook no Firefox Nightly (sincronizado automaticamente),", file=sys.stderr)
+                print("        ou rode: python republicar_tudo.py --login", file=sys.stderr)
+                print("     2. Execute o script novamente.", file=sys.stderr)
+                print("!" * 72 + "\n", file=sys.stderr)
+                sys.exit(2)
 
-        browser.close()
+            print("  ✓ Sessão ativa, autenticada e sem alertas de restrição!")
+
+            total = len(itens_validos)
+            for idx, item_key in enumerate(itens_validos, start=1):
+                cfg = ITENS_CONFIG[item_key]
+                print("\n" + "#" * 72)
+                print(f"  [{idx}/{total}] PROCESSANDO: {cfg['nome'].upper()}")
+                print("#" * 72)
+
+                try:
+                    res = processar_item(
+                        context,
+                        base_dir,
+                        item_key,
+                        dry_run=args.dry_run,
+                        fast=args.fast,
+                        max_retries=args.max_retries,
+                    )
+                    resultados.append(res)
+                except AccountBlockError as block_err:
+                    aborted_by_block = True
+                    short_blk = str(block_err).splitlines()[0]
+                    resultados.append(
+                        {
+                            "item": item_key,
+                            "nome": cfg["nome"],
+                            "status": "BLOQUEIO",
+                            "tentativas": 1,
+                            "detalhes": short_blk,
+                            "elapsed": 0.0,
+                        }
+                    )
+                    for rem_key in itens_validos[idx:]:
+                        resultados.append(
+                            {
+                                "item": rem_key,
+                                "nome": ITENS_CONFIG[rem_key]["nome"],
+                                "status": "ABORTADO",
+                                "tentativas": 0,
+                                "detalhes": "Pulado por proteção de conta após alerta da Meta",
+                                "elapsed": 0.0,
+                            }
+                        )
+                    break
+                except BrowserClosedError as closed_err:
+                    print(f"\n  [!] {closed_err} Encerrando o lote imediatamente.")
+                    resultados.append(
+                        {
+                            "item": item_key,
+                            "nome": cfg["nome"],
+                            "status": "ABORTADO",
+                            "tentativas": 1,
+                            "detalhes": "Navegador fechado pelo usuário",
+                            "elapsed": 0.0,
+                        }
+                    )
+                    for rem_key in itens_validos[idx:]:
+                        resultados.append(
+                            {
+                                "item": rem_key,
+                                "nome": ITENS_CONFIG[rem_key]["nome"],
+                                "status": "ABORTADO",
+                                "tentativas": 0,
+                                "detalhes": "Pulado após fechamento do navegador",
+                                "elapsed": 0.0,
+                            }
+                        )
+                    break
+
+                if idx < total and not args.dry_run:
+                    human_delay(
+                        args.delay_min,
+                        args.delay_max,
+                        f"Aguardando intervalo anti-spam antes do item {idx + 1}/{total}",
+                        fast=args.fast,
+                    )
+        finally:
+            try:
+                context.close()
+            except Exception:
+                pass
 
     total_elapsed = round(time.time() - t_global_start, 1)
+    _save_batch_report(base_dir, resultados, total_elapsed, aborted_by_block=aborted_by_block)
 
-    # Relatório Final
     print("\n" + "=" * 72)
     print("                    RELATÓRIO FINAL DA REPUBLICAÇÃO")
     print("=" * 72)
-    print(f"{'Item':<12} | {'Status':<10} | {'Tempo':<7} | {'Detalhes'}")
+    print(f"{'Item':<16} | {'Status':<11} | {'Tempo':<7} | {'Detalhes'}")
     print("-" * 72)
 
     sucessos = 0
+    falhas = 0
     for r in resultados:
-        status_ico = "✓ " if r["status"] in ("SUCESSO", "DRY-RUN") else "✗ "
-        status_text = status_ico + r["status"]
-        if r["status"] == "SUCESSO":
-            sucessos += 1
-        print(f"{r['item'].capitalize():<12} | {status_text:<10} | {str(r['elapsed']) + 's':<7} | {r['detalhes']}")
+        st = r["status"]
+        if st in ("SUCESSO", "DRY-RUN"):
+            ico = "✓ "
+            if st == "SUCESSO":
+                sucessos += 1
+        elif st == "ABORTADO":
+            ico = "⏭ "
+        else:
+            ico = "✗ "
+            falhas += 1
+
+        status_text = ico + st
+        print(f"{r['item']:<16} | {status_text:<11} | {str(r['elapsed']) + 's':<7} | {r['detalhes']}")
 
     print("-" * 72)
     print(f"Tempo total decorrido: {total_elapsed}s | Sucessos: {sucessos}/{len(itens_validos)}")
+    if falhas > 0 or aborted_by_block:
+        print(f"Diagnósticos (screenshots/JSON) disponíveis em: {get_logs_dir(base_dir)}")
     print("Verifique seus classificados atualizados em:")
     print("https://www.facebook.com/marketplace/you/selling\n")
     print("=" * 72)
+
+    if aborted_by_block:
+        sys.exit(2)
+    if falhas > 0:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        print("\n[!] Operação interrompida manualmente pelo usuário (Ctrl+C).", file=sys.stderr)
+        sys.exit(130)
     except Exception as e:
         print(f"\n[ERRO FATAL]: {e}", file=sys.stderr)
         sys.exit(1)

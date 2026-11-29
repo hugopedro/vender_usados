@@ -3,11 +3,11 @@
 """
 Script de republicação em lote para a OLX.
 Executa sequencialmente a exclusão e nova publicação de todos os itens ativos de cota abundante:
-  1) Ventilador (Mondial Torre Semi Novo)
-  2) Fone (Headset JBL Quantum 400)
-  3) Suporte Lombar McKenzie Original SlimLine Roll
-  4) Suporte Lombar XT Racer Original Cinza
-(Cercadinho vendido e removido do lote)
+  1) Fone (Headset JBL Quantum 400)
+  2) Suporte Lombar McKenzie Original SlimLine Roll
+  3) Suporte Lombar XT Racer Original Cinza
+  4) Pata de Pelúcia (Patinha Gordinha e Fofa)
+(Cercadinho e Ventilador removidos do lote)
 
 Por padrão, NÃO inclui o celular para preservar a cota limitada da categoria (5/mês).
 Totalmente autônomo (não solicita confirmações interativas s/N).
@@ -55,7 +55,7 @@ from republicar_anuncio import (
 )
 
 # Ordem padrão de execução em lote na OLX (exclui celular para proteger cota limitada)
-ITENS_PADRAO = ["ventilador", "fone", "lombar_mckenzie", "lombar_xt_racer"]
+ITENS_PADRAO = ["fone", "lombar_mckenzie", "lombar_xt_racer", "pata_pelucia"]
 
 
 def processar_item_olx(scraper, cookies, base_dir, item_key, dry_run=False, fast=False):
@@ -202,7 +202,7 @@ def main():
         "--itens",
         nargs="+",
         default=None,
-        help="Especificar lista customizada de itens (ex: --itens ventilador fone).",
+        help="Especificar lista customizada de itens (ex: --itens fone lombar_mckenzie).",
     )
     parser.add_argument(
         "--cotas",
